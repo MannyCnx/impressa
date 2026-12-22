@@ -1,12 +1,14 @@
 import { Collection } from "@/components/shared/Collection";
 import { navLinks } from "@/constants";
-import { getAllImages } from "@/lib/actions/image.actions";
+import { getAllImages } from "@/lib/data/image";
 import Image from "next/image";
 import Link from "next/link";
 
-const Home = async ({ searchParams }: SearchParamProps) => {
+const Home = async (props: SearchParamProps) => {
+  const searchParams = await props.searchParams;
   const page = Number(searchParams?.page) || 1;
-  const searchQuery = (searchParams?.query as string) || "";
+  const searchQuery =
+    typeof searchParams?.query === "string" ? searchParams.query : "";
 
   const images = await getAllImages({ page, searchQuery });
 

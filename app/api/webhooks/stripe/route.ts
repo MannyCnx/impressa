@@ -1,41 +1,51 @@
 /* eslint-disable camelcase */
-import { createTransaction } from "@/lib/actions/transaction.actions";
 import { NextResponse } from "next/server";
-import stripe from "stripe";
+import Stripe from "stripe";
+
+import { createTransaction } from "@/lib/data/transaction";
 
 export async function POST(request: Request) {
+  const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const sig = request.headers.get("stripe-signature");
+
+  if (!endpointSecret || !process.env.STRIPE_SECRET_KEY) {
+    console.error("Stripe environment variables are not set");
+    return new Response("Server misconfigured", { status: 500 });
+  }
+
+  if (!sig) {
+    return new Response("Missing signature", { status: 400 });
+  }
+
+  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
   const body = await request.text();
 
-  const sig = request.headers.get("stripe-signature") as string;
-  const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET!;
-
-  let event;
+  let event: Stripe.Event;
 
   try {
     event = stripe.webhooks.constructEvent(body, sig, endpointSecret);
-  } catch (err) {
-    return NextResponse.json({ message: "Webhook error", error: err });
+  } catch {
+    return new Response("Invalid signature", { status: 400 });
   }
 
-  // Get the ID and type
-  const eventType = event.type;
+  if (event.type === "checkout.session.completed") {
+    const { id, amount_total, metadata, payment_status } = event.data.object;
 
-  // CREATE
-  if (eventType === "checkout.session.completed") {
-    const { id, amount_total, metadata } = event.data.object;
+    // Only credit sessions that were actually paid.
+    if (payment_status !== "paid") {
+      return new Response("", { status: 200 });
+    }
 
-    const transaction = {
+    await createTransaction({
       stripeId: id,
       amount: amount_total ? amount_total / 100 : 0,
       plan: metadata?.plan || "",
       credits: Number(metadata?.credits) || 0,
       buyerId: metadata?.buyerId || "",
       createdAt: new Date(),
-    };
+    });
 
-    const newTransaction = await createTransaction(transaction);
-
-    return NextResponse.json({ message: "OK", transaction: newTransaction });
+    return NextResponse.json({ message: "OK" });
   }
 
   return new Response("", { status: 200 });

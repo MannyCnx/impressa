@@ -32,8 +32,6 @@ declare type AddImageParams = {
     prompt: string | undefined;
     color: string | undefined;
   };
-  userId: string;
-  path: string;
 };
 
 declare type UpdateImageParams = {
@@ -51,8 +49,6 @@ declare type UpdateImageParams = {
     prompt: string | undefined;
     color: string | undefined;
   };
-  userId: string;
-  path: string;
 };
 
 declare type Transformations = {
@@ -73,10 +69,7 @@ declare type Transformations = {
 
 // ====== TRANSACTION PARAMS
 declare type CheckoutTransactionParams = {
-  plan: string;
-  credits: number;
-  amount: number;
-  buyerId: string;
+  planId: number;
 };
 
 declare type CreateTransactionParams = {
@@ -114,13 +107,12 @@ declare type RemoveUrlQueryParams = {
 };
 
 declare type SearchParamProps = {
-  params: { id: string; type: TransformationTypeKey };
-  searchParams: { [key: string]: string | string[] | undefined };
+  params: Promise<{ id: string; type: TransformationTypeKey }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 };
 
 declare type TransformationFormProps = {
   action: "Add" | "Update";
-  userId: string;
   type: TransformationTypeKey;
   creditBalance: number;
   data?: IImage | null;
