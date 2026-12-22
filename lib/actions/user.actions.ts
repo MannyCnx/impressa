@@ -1,92 +1,34 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { auth } from "@clerk/nextjs/server";
 
+import { creditFee } from "@/constants";
 import User from "../database/models/user.model";
 import { connectToDatabase } from "../database/mongoose";
 import { handleError } from "../utils";
 
-// CREATE
-export async function createUser(user: CreateUserParams) {
+// SPEND CREDITS for one transformation.
+// The signed-in user is taken from the session, never from the browser, and
+// the fee is fixed on the server, so a visitor can't change either.
+export async function spendCredits() {
   try {
+    const { userId } = await auth();
+
+    if (!userId) throw new Error("Not signed in");
+
     await connectToDatabase();
 
-    const newUser = await User.create(user);
+    const fee = Math.abs(creditFee);
 
-    return JSON.parse(JSON.stringify(newUser));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-// READ
-export async function getUserById(userId: string) {
-  try {
-    await connectToDatabase();
-
-    const user = await User.findOne({ clerkId: userId });
-
-    if (!user) throw new Error("User not found");
-
-    return JSON.parse(JSON.stringify(user));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-// UPDATE
-export async function updateUser(clerkId: string, user: UpdateUserParams) {
-  try {
-    await connectToDatabase();
-
-    const updatedUser = await User.findOneAndUpdate({ clerkId }, user, {
-      new: true,
-    });
-
-    if (!updatedUser) throw new Error("User update failed");
-
-    return JSON.parse(JSON.stringify(updatedUser));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-// DELETE
-export async function deleteUser(clerkId: string) {
-  try {
-    await connectToDatabase();
-
-    // Find user to delete
-    const userToDelete = await User.findOne({ clerkId });
-
-    if (!userToDelete) {
-      throw new Error("User not found");
-    }
-
-    // Delete user
-    const deletedUser = await User.findByIdAndDelete(userToDelete._id);
-    revalidatePath("/");
-
-    return deletedUser ? JSON.parse(JSON.stringify(deletedUser)) : null;
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-// USE CREDITS
-export async function updateCredits(userId: string, creditFee: number) {
-  try {
-    await connectToDatabase();
-
-    const updatedUserCredits = await User.findOneAndUpdate(
-      { _id: userId },
-      { $inc: { creditBalance: creditFee } },
+    const updatedUser = await User.findOneAndUpdate(
+      { clerkId: userId, creditBalance: { $gte: fee } },
+      { $inc: { creditBalance: -fee } },
       { new: true },
     );
 
-    if (!updatedUserCredits) throw new Error("User credits update failed");
+    if (!updatedUser) throw new Error("Not enough credits");
 
-    return JSON.parse(JSON.stringify(updatedUserCredits));
+    return updatedUser.creditBalance as number;
   } catch (error) {
     handleError(error);
   }

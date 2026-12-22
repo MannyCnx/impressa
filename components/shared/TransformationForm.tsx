@@ -33,7 +33,7 @@ import { useEffect, useState, useTransition } from "react";
 import { AspectRatioKey, debounce, deepMergeObjects } from "@/lib/utils";
 import MediaUploader from "./MediaUploader";
 import TransformedImage from "./TransformedImage";
-import { updateCredits } from "@/lib/actions/user.actions";
+import { spendCredits } from "@/lib/actions/user.actions";
 import { getCldImageUrl } from "next-cloudinary";
 import { addImage, updateImage } from "@/lib/actions/image.actions";
 import { useRouter } from "next/navigation";
@@ -50,7 +50,6 @@ export const formSchema = z.object({
 const TransformationForm = ({
   action,
   data = null,
-  userId,
   type,
   creditBalance,
   config = null,
@@ -113,8 +112,6 @@ const TransformationForm = ({
         try {
           const newImage = await addImage({
             image: imageData,
-            userId,
-            path: "/",
           });
 
           if (newImage) {
@@ -134,8 +131,6 @@ const TransformationForm = ({
               ...imageData,
               _id: data._id,
             },
-            userId,
-            path: `/transformations/${data._id}`,
           });
 
           if (updatedImage) {
@@ -197,7 +192,7 @@ const TransformationForm = ({
     setNewTransformation(null);
 
     startTransition(async () => {
-      await updateCredits(userId, creditFee);
+      await spendCredits();
     });
   };
 

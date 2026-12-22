@@ -4,16 +4,20 @@ import { redirect } from "next/navigation";
 import Header from "@/components/shared/Header";
 import TransformationForm from "@/components/shared/TransformationForm";
 import { transformationTypes } from "@/constants";
-import { getUserById } from "@/lib/actions/user.actions";
-import { getImageById } from "@/lib/actions/image.actions";
+import { getUserById } from "@/lib/data/user";
+import { getImageById } from "@/lib/data/image";
 
-const Page = async ({ params: { id } }: SearchParamProps) => {
-  const { userId } = auth();
+const Page = async (props: SearchParamProps) => {
+  const { id } = await props.params;
+  const { userId } = await auth();
 
   if (!userId) redirect("/sign-in");
 
   const user = await getUserById(userId);
   const image = await getImageById(id);
+
+  // Only the author can edit an image.
+  if (image.author._id !== user._id) redirect(`/transformations/${id}`);
 
   const transformation =
     transformationTypes[image.transformationType as TransformationTypeKey];
@@ -25,7 +29,6 @@ const Page = async ({ params: { id } }: SearchParamProps) => {
       <section className="mt-10">
         <TransformationForm
           action="Update"
-          userId={user._id}
           type={image.transformationType as TransformationTypeKey}
           creditBalance={user.creditBalance}
           config={image.config}

@@ -1,38 +1,82 @@
 "use server";
 
+import { auth } from "@clerk/nextjs/server";
 import { revalidatePath } from "next/cache";
-import { connectToDatabase } from "../database/mongoose";
-import { handleError } from "../utils";
-import User from "../database/models/user.model";
-import Image from "../database/models/image.model";
 import { redirect } from "next/navigation";
+import { isValidObjectId } from "mongoose";
+import { z } from "zod";
 
-import { v2 as cloudinary } from "cloudinary";
+import { transformationTypes } from "@/constants";
+import { connectToDatabase } from "../database/mongoose";
+import Image from "../database/models/image.model";
+import User from "../database/models/user.model";
+import { handleError } from "../utils";
 
-const populateUser = (query: any) =>
-  query.populate({
-    path: "author",
-    model: User,
-    select: "_id firstName lastName clerkId",
-  });
+// Every action here is a public endpoint, so each one checks who is signed in
+// and validates what the browser sends.
+
+const cloudinaryUrl = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(
+    (url) =>
+      url.startsWith(
+        `https://res.cloudinary.com/${process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME}/`,
+      ),
+    "Images must come from this app's Cloudinary account",
+  );
+
+const imageSchema = z.object({
+  title: z.string().trim().min(1).max(100),
+  publicId: z.string().min(1).max(255),
+  transformationType: z.enum(
+    Object.keys(transformationTypes) as [string, ...string[]],
+  ),
+  width: z.number().int().positive().max(20000).optional(),
+  height: z.number().int().positive().max(20000).optional(),
+  config: z.record(z.string(), z.unknown()).nullable().optional(),
+  secureURL: cloudinaryUrl,
+  transformationURL: cloudinaryUrl.optional(),
+  aspectRatio: z.string().max(20).optional(),
+  prompt: z.string().max(200).optional(),
+  color: z.string().max(50).optional(),
+});
+
+async function getSignedInUser() {
+  const { userId } = await auth();
+
+  if (!userId) throw new Error("Not signed in");
+
+  await connectToDatabase();
+
+  const user = await User.findOne({ clerkId: userId });
+
+  if (!user) throw new Error("User not found");
+
+  return user;
+}
+
+const toDocument = ({
+  transformationURL,
+  ...image
+}: z.infer<typeof imageSchema>) => ({
+  ...image,
+  transformationUrl: transformationURL,
+});
 
 // ADD IMAGE
-export async function addImage({ image, userId, path }: AddImageParams) {
+export async function addImage({ image }: AddImageParams) {
   try {
-    await connectToDatabase();
-
-    const author = await User.findById(userId);
-
-    if (!author) {
-      throw new Error("User not found");
-    }
+    const author = await getSignedInUser();
+    const data = imageSchema.parse(image);
 
     const newImage = await Image.create({
-      ...image,
+      ...toDocument(data),
       author: author._id,
     });
 
-    revalidatePath(path);
+    revalidatePath("/");
 
     return JSON.parse(JSON.stringify(newImage));
   } catch (error) {
@@ -40,24 +84,25 @@ export async function addImage({ image, userId, path }: AddImageParams) {
   }
 }
 
-// UPDATE IMAGE
-export async function updateImage({ image, userId, path }: UpdateImageParams) {
+// UPDATE IMAGE (only the author can)
+export async function updateImage({ image }: UpdateImageParams) {
   try {
-    await connectToDatabase();
+    const author = await getSignedInUser();
 
-    const imageToUpdate = await Image.findById(image._id);
+    if (!isValidObjectId(image._id)) throw new Error("Image not found");
 
-    if (!imageToUpdate || imageToUpdate.author.toHexString() !== userId) {
-      throw new Error("Unauthorized or image not found");
-    }
+    const data = imageSchema.parse(image);
 
-    const updatedImage = await Image.findByIdAndUpdate(
-      imageToUpdate._id,
-      image,
+    const updatedImage = await Image.findOneAndUpdate(
+      { _id: image._id, author: author._id },
+      { ...toDocument(data), updatedAt: new Date() },
       { new: true },
     );
 
-    revalidatePath(path);
+    if (!updatedImage) throw new Error("Unauthorized or image not found");
+
+    revalidatePath(`/transformations/${updatedImage._id}`);
+    revalidatePath("/");
 
     return JSON.parse(JSON.stringify(updatedImage));
   } catch (error) {
@@ -65,123 +110,24 @@ export async function updateImage({ image, userId, path }: UpdateImageParams) {
   }
 }
 
-// DELETE IMAGE
+// DELETE IMAGE (only the author can)
 export async function deleteImage(imageId: string) {
   try {
-    await connectToDatabase();
+    const author = await getSignedInUser();
 
-    await Image.findByIdAndDelete(imageId);
-  } catch (error) {
-    handleError(error);
-  } finally {
-    redirect("/");
-  }
-}
+    if (!isValidObjectId(imageId)) throw new Error("Image not found");
 
-// GET IMAGE
-export async function getImageById(imageId: string) {
-  try {
-    await connectToDatabase();
-
-    const image = await populateUser(Image.findById(imageId));
-
-    if (!image) throw new Error("Image not found");
-
-    return JSON.parse(JSON.stringify(image));
-  } catch (error) {
-    handleError(error);
-  }
-}
-
-// GET ALL IMAGES
-export async function getAllImages({
-  limit = 9,
-  page = 1,
-  searchQuery = "",
-}: {
-  limit?: number;
-  page: number;
-  searchQuery?: string;
-}) {
-  try {
-    await connectToDatabase();
-
-    cloudinary.config({
-      cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
-      api_key: process.env.CLOUDINARY_API_KEY,
-      api_secret: process.env.CLOUDINARY_API_SECRET,
-      secure: true,
+    const deleted = await Image.findOneAndDelete({
+      _id: imageId,
+      author: author._id,
     });
 
-    let expression = "folder=impressa";
+    if (!deleted) throw new Error("Unauthorized or image not found");
 
-    if (searchQuery) {
-      expression += ` AND ${searchQuery}`;
-    }
-
-    const { resources } = await cloudinary.search
-      .expression(expression)
-      .execute();
-
-    const resourceIds = resources.map((resource: any) => resource.public_id);
-
-    let query = {};
-
-    if (searchQuery) {
-      query = {
-        publicId: {
-          $in: resourceIds,
-        },
-      };
-    }
-
-    const skipAmount = (Number(page) - 1) * limit;
-
-    const images = await populateUser(Image.find(query))
-      .sort({ updatedAt: -1 })
-      .skip(skipAmount)
-      .limit(limit);
-
-    const totalImages = await Image.find(query).countDocuments();
-    const savedImages = await Image.find().countDocuments();
-
-    return {
-      data: JSON.parse(JSON.stringify(images)),
-      totalPage: Math.ceil(totalImages / limit),
-      savedImages,
-    };
+    revalidatePath("/");
   } catch (error) {
     handleError(error);
   }
-}
 
-// GET IMAGES BY USER
-export async function getUserImages({
-  limit = 9,
-  page = 1,
-  userId,
-}: {
-  limit?: number;
-  page: number;
-  userId: string;
-}) {
-  try {
-    await connectToDatabase();
-
-    const skipAmount = (Number(page) - 1) * limit;
-
-    const images = await populateUser(Image.find({ author: userId }))
-      .sort({ updatedAt: -1 })
-      .skip(skipAmount)
-      .limit(limit);
-
-    const totalImages = await Image.find({ author: userId }).countDocuments();
-
-    return {
-      data: JSON.parse(JSON.stringify(images)),
-      totalPages: Math.ceil(totalImages / limit),
-    };
-  } catch (error) {
-    handleError(error);
-  }
+  redirect("/");
 }
